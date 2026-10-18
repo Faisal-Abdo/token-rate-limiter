@@ -116,14 +116,14 @@ Endpoints (admin port only):
 
 ### US-8: Load test, covers brief req 7 and D6
 - **AC-8.1** The repo includes a repeatable load test (script plus instructions) that runs against the service and a local Redis in Docker, and prints pass/fail for each criterion in NFR-1 to NFR-4.
-- **AC-8.2** The test runs at least two scenarios: (a) a token-bucket key and (b) a sliding-window key. Each sends ≥ 500 RPS to **the same key** for 60 s, with a limit set well below 500 RPS (e.g. `rate=100, burst=50`) so that both ALLOW and DENY occur.
+- **AC-8.2** The test runs at least two scenarios: (a) a token-bucket key and (b) a sliding-window key. Each sends ≥ 500 RPS to **the same key** for 60 s, with a limit set well below 500 RPS so that both ALLOW and DENY occur (e.g. token bucket `rate=100, burst=50`; sliding window `rate=50, burst=50`, i.e. a 1 s window).
 
 ## 6. Non-functional requirements
 
 | ID | Requirement | Target |
 |---|---|---|
 | NFR-1 | **Throughput** | ≥ 500 RPS sustained for 60 s, with concurrent requests on a single key, on a local developer machine. |
-| NFR-2 | **Limiting accuracy (no over-allowance)** | Token bucket: total ALLOW ≤ `burst + rate × elapsed_seconds`. Sliding: total ALLOW ≤ `limit × ceil(elapsed_seconds / window)`, and no 1-s window holds more than `limit` ALLOWs. **Zero** overshoot is allowed. |
+| NFR-2 | **Limiting accuracy (no over-allowance)** | Token bucket: total ALLOW ≤ `burst + rate × elapsed_seconds`. Sliding: total ALLOW ≤ `limit × ceil(elapsed_seconds / window)`, and no window of length `burst / rate` seconds (A3) holds more than `burst` ALLOWs. **Zero** overshoot is allowed. |
 | NFR-2b | **Limiting accuracy (no excess denial)**, should-have | Total ALLOW ≥ 95% of the NFR-2 bound in the load test. This sanity check catches a limiter that is too strict. |
 | NFR-3 | **Added latency** | p99 < 10 ms for `/v1/check` round-trip, measured by the load tool on the same machine. Report p50 as well. |
 | NFR-4 | **Error rate** | 0% 5xx while Redis is healthy. |
