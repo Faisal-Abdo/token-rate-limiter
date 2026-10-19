@@ -1,0 +1,13 @@
+# Redis for the rate limiter (design §7.6). AOF with fsync every second, so
+# limiter state and client configs survive a Redis restart (losing at most ~1 s).
+services:
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      - "127.0.0.1:6379:6379" # localhost only, not exposed to the LAN
+    volumes:
+      - redis-data:/data
+
+volumes:
+  redis-data:
