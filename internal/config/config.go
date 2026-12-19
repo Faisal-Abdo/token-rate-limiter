@@ -21,6 +21,14 @@ type Config struct {
 	DefaultLimit    ratelimit.Limit // A14: used for keys with no stored config
 	ShutdownTimeout time.Duration
 	LogLevel        slog.Level
+
+	// InstanceID names this process in the dashboard's instance count. Empty
+	// means "pick one at startup" (hostname plus a random suffix).
+	InstanceID string
+	// AdminAllowNonLoopback lets RL_ADMIN_ADDR be a non-loopback address. The
+	// admin API has no auth (D1), so only turn this on when something else keeps
+	// the port private, e.g. a container whose port is published to 127.0.0.1 only.
+	AdminAllowNonLoopback bool
 }
 
 // Redis holds the connection settings for the backing store.
@@ -67,6 +75,10 @@ func Load() (Config, error) {
 	if err := cfg.LogLevel.UnmarshalText([]byte(getString("RL_LOG_LEVEL", "info"))); err != nil {
 		return Config{}, fmt.Errorf("RL_LOG_LEVEL: %w", err)
 	}
+	cfg.InstanceID = getString("RL_INSTANCE_ID", "")
+	if cfg.AdminAllowNonLoopback, err = getBool("RL_ADMIN_ALLOW_NON_LOOPBACK", false); err != nil {
+		return Config{}, err
+	}
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -93,10 +105,23 @@ func (c Config) Validate() error {
 	if err != nil {
 		return fmt.Errorf("RL_ADMIN_ADDR: %w", err)
 	}
-	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("RL_ADMIN_ADDR host must be a loopback IP such as 127.0.0.1 or ::1, got %q", host)
+	if ip := net.ParseIP(host); !c.AdminAllowNonLoopback && (ip == nil || !ip.IsLoopback()) {
+		return fmt.Errorf("RL_ADMIN_ADDR host must be a loopback IP such as 127.0.0.1 or ::1, got %q "+
+			"(set RL_ADMIN_ALLOW_NON_LOOPBACK=true only if the port is kept private some other way)", host)
 	}
 	return nil
+}
+
+func getBool(name string, def bool) (bool, error) {
+	v, ok := os.LookupEnv(name)
+	if !ok {
+		return def, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("%s: %q is not true or false", name, v)
+	}
+	return b, nil
 }
 
 func getString(name, def string) string {

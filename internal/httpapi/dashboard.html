@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rate limiter dashboard</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --ink: #14181f; --muted: #5d6676; --line: #e3e6ec;
+    --allow: #0f9d8a; --deny: #e0573a; --accent: #3b5bdb; --warn-bg: #fff4e5; --warn-ink: #7a4a00;
+    --ok: #2f9e44; --bad: #e03131;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1218; --card: #171b23; --ink: #e8ebf1; --muted: #98a1b3; --line: #262c38;
+      --allow: #2bc4ae; --deny: #ff7b5c; --accent: #7c93ff; --warn-bg: #3a2c10; --warn-ink: #ffcf82;
+      --ok: #51cf66; --bad: #ff6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 20px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; letter-spacing: -0.01em; }
+  .spacer { flex: 1; }
+  .status { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 25%, transparent); }
+  .dot.down { background: var(--bad); }
+  select { font: inherit; color: var(--ink); background: var(--card); border: 1px solid var(--line);
+           border-radius: 8px; padding: 6px 10px; }
+  .banner { background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px;
+            padding: 10px 14px; margin-bottom: 16px; display: none; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .kpi .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  .kpi .value { font-size: 28px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .kpi .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .allow { color: var(--allow); } .deny { color: var(--deny); }
+  .card h2 { font-size: 14px; margin: 0 0 12px; font-weight: 600; display: flex; gap: 14px; align-items: center; }
+  .legend { margin-left: auto; display: flex; gap: 14px; font-weight: 400; color: var(--muted); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  #chart { width: 100%; height: 190px; display: block; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  tbody tr:last-child td { border-bottom: 0; }
+  td.key { max-width: 320px; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; }
+  .bar { display: inline-block; width: 90px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; vertical-align: middle; margin-left: 8px; }
+  .bar span { display: block; height: 100%; background: var(--deny); }
+  .empty { color: var(--muted); text-align: center; padding: 28px 0; }
+  .wrap { overflow-x: auto; }
+  footer { color: var(--muted); font-size: 12px; margin-top: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Rate limiter</h1>
+    <span class="status"><span class="dot" id="dot"></span><span id="statusText">connecting…</span></span>
+    <span class="spacer"></span>
+    <label class="status">Window
+      <select id="window">
+        <option value="10">last 10 s</option>
+        <option value="60" selected>last 60 s</option>
+        <option value="120">last 2 min</option>
+      </select>
+    </label>
+  </header>
+
+  <div class="banner" id="banner"></div>
+
+  <section class="kpis">
+    <div class="card kpi"><div class="label">Allowed</div><div class="value allow" id="kAllow">–</div><div class="sub">requests / s</div></div>
+    <div class="card kpi"><div class="label">Denied</div><div class="value deny" id="kDeny">–</div><div class="sub">requests / s</div></div>
+    <div class="card kpi"><div class="label">Deny share</div><div class="value" id="kPct">–</div><div class="sub" id="kTotal">of all decisions</div></div>
+    <div class="card kpi"><div class="label">Instances</div><div class="value" id="kInst">–</div><div class="sub" id="kClients">active clients</div></div>
+  </section>
+
+  <section class="card" style="margin-bottom:16px">
+    <h2>Requests per second
+      <span class="legend"><span><i style="background:var(--allow)"></i>allowed</span><span><i style="background:var(--deny)"></i>denied</span></span>
+    </h2>
+    <svg id="chart" role="img" aria-label="Allowed and denied requests per second"></svg>
+  </section>
+
+  <section class="card">
+    <h2>Clients</h2>
+    <div class="wrap">
+      <table>
+        <thead><tr><th>Client key</th><th>Allowed / s</th><th>Denied / s</th><th>Deny share</th><th>Total</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <div class="empty" id="empty">No traffic in this window yet. Send a request to <code>POST /v1/check</code>.</div>
+  </section>
+  <footer>Cluster-wide: every instance reports to Redis once a second, so figures lag by about 1–2 s. Stats are informational; they never affect a decision.</footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+  var $ = function (id) { return document.getElementById(id); };
+  var SVGNS = "http://www.w3.org/2000/svg";
+  var timer = null;
+
+  function fmt(n) {
+    if (n >= 100) return n.toFixed(0);
+    if (n >= 10) return n.toFixed(1);
+    return n.toFixed(2);
+  }
+  function el(name, attrs, text) {
+    var e = document.createElement(name);
+    if (attrs) for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;   // textContent only: keys are untrusted
+    return e;
+  }
+
+  function drawChart(series) {
+    var svg = $("chart");
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var W = 1000, H = 190, padL = 44, padB = 22, padT = 8;
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    svg.setAttribute("preserveAspectRatio", "none");
+    var max = 1;
+    series.forEach(function (p) { max = Math.max(max, p.allowed + p.denied); });
+    var plotW = W - padL, plotH = H - padB - padT;
+    var style = getComputedStyle(document.documentElement);
+    var line = style.getPropertyValue("--line").trim(), muted = style.getPropertyValue("--muted").trim();
+    var allow = style.getPropertyValue("--allow").trim(), deny = style.getPropertyValue("--deny").trim();
+
+    [0, 0.5, 1].forEach(function (f) {
+      var y = padT + plotH - plotH * f;
+      var g = document.createElementNS(SVGNS, "line");
+      g.setAttribute("x1", padL); g.setAttribute("x2", W); g.setAttribute("y1", y); g.setAttribute("y2", y);
+      g.setAttribute("stroke", line); svg.appendChild(g);
+      var t = document.createElementNS(SVGNS, "text");
+      t.setAttribute("x", padL - 6); t.setAttribute("y", y + 4); t.setAttribute("text-anchor", "end");
+      t.setAttribute("fill", muted); t.setAttribute("font-size", "12");
+      t.textContent = Math.round(max * f);
+      svg.appendChild(t);
+    });
+
+    var n = series.length, slot = plotW / n, bw = Math.max(1, slot * 0.78);
+    series.forEach(function (p, i) {
+      var x = padL + i * slot + (slot - bw) / 2;
+      var ha = plotH * p.allowed / max, hd = plotH * p.denied / max;
+      function rect(y, h, color) {
+        if (h <= 0) return;
+        var r = document.createElementNS(SVGNS, "rect");
+        r.setAttribute("x", x); r.setAttribute("y", y); r.setAttribute("width", bw); r.setAttribute("height", h);
+        r.setAttribute("fill", color); svg.appendChild(r);
+      }
+      rect(padT + plotH - ha, ha, allow);
+      rect(padT + plotH - ha - hd, hd, deny);
+    });
+    var lab = document.createElementNS(SVGNS, "text");
+    lab.setAttribute("x", W); lab.setAttribute("y", H - 4); lab.setAttribute("text-anchor", "end");
+    lab.setAttribute("fill", muted); lab.setAttribute("font-size", "12");
+    lab.textContent = "now";
+    svg.appendChild(lab);
+    var lab2 = document.createElementNS(SVGNS, "text");
+    lab2.setAttribute("x", padL); lab2.setAttribute("y", H - 4);
+    lab2.setAttribute("fill", muted); lab2.setAttribute("font-size", "12");
+    lab2.textContent = "-" + n + " s";
+    svg.appendChild(lab2);
+  }
+
+  function render(s) {
+    $("kAllow").textContent = fmt(s.totals.allow_rate);
+    $("kDeny").textContent = fmt(s.totals.deny_rate);
+    $("kPct").textContent = s.totals.deny_percent.toFixed(1) + "%";
+    $("kTotal").textContent = (s.totals.allowed + s.totals.denied).toLocaleString() + " decisions in window";
+    $("kInst").textContent = s.instances;
+    $("kClients").textContent = s.clients_total + (s.clients_total === 1 ? " client" : " clients") + " seen";
+    drawChart(s.series);
+
+    var body = $("rows");
+    while (body.firstChild) body.removeChild(body.firstChild);
+    s.clients.forEach(function (c) {
+      var tr = el("tr");
+      tr.appendChild(el("td", { "class": "key", title: c.key }, c.key));
+      tr.appendChild(el("td", { "class": "allow" }, fmt(c.allow_rate)));
+      tr.appendChild(el("td", { "class": "deny" }, fmt(c.deny_rate)));
+      var share = el("td", null, c.deny_percent.toFixed(1) + "%");
+      var bar = el("span", { "class": "bar" }); var fill = el("span");
+      fill.style.width = Math.min(100, c.deny_percent) + "%";
+      bar.appendChild(fill); share.appendChild(bar); tr.appendChild(share);
+      tr.appendChild(el("td", null, (c.allowed + c.denied).toLocaleString()));
+      body.appendChild(tr);
+    });
+    $("empty").style.display = s.clients.length ? "none" : "block";
+  }
+
+  function setStatus(kind, text, banner) {
+    $("dot").className = "dot " + kind;
+    $("statusText").textContent = text;
+    var b = $("banner");
+    b.style.display = banner ? "block" : "none";
+    b.textContent = banner || "";
+  }
+
+  function poll() {
+    var w = $("window").value;
+    fetch("/admin/v1/stats?window=" + encodeURIComponent(w), { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 503) throw new Error("Redis is unavailable, so there is no data right now.");
+        if (!r.ok) throw new Error("The stats endpoint returned HTTP " + r.status + ".");
+        return r.json();
+      })
+      .then(function (s) { render(s); setStatus("live", "live · updated " + new Date().toLocaleTimeString(), null); })
+      .catch(function (e) { setStatus("down", "disconnected", e.message || "Cannot reach the service."); });
+  }
+
+  $("window").addEventListener("change", poll);
+  poll();
+  timer = setInterval(poll, 2000);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { clearInterval(timer); timer = null; }
+    else if (!timer) { poll(); timer = setInterval(poll, 2000); }
+  });
+})();
+</script>
+</body>
+</html>

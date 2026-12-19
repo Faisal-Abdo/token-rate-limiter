@@ -4,6 +4,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +24,7 @@ import (
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/metrics"
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/ratelimit"
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/redisstore"
+	"github.com/Faisal-Abdo/token-rate-limiter/internal/stats"
 )
 
 func main() {
@@ -50,11 +53,22 @@ func run() error {
 		log.Warn("redis is not reachable at startup; checks return 503 until it is", "addr", cfg.Redis.Addr, "err", err)
 	}
 
+	instanceID := cfg.InstanceID
+	if instanceID == "" {
+		instanceID = defaultInstanceID()
+	}
+	if cfg.AdminAllowNonLoopback {
+		log.Warn("admin API is allowed on a non-loopback address; it has no authentication, so keep the port private",
+			"admin_addr", cfg.AdminAddr)
+	}
+
 	m := metrics.New()
+	recorder := stats.NewRecorder(rdb, instanceID, log)
 	configs := redisstore.NewConfigStore(rdb, cfg.Redis.Timeout, cfg.DefaultLimit.Mode)
 	checker := ratelimit.NewChecker(configs, redisstore.NewLimiter(rdb, cfg.Redis.Timeout), cfg.DefaultLimit)
-	public := newServer(httpapi.NewPublicHandler(checker, ping, m, log), log)
-	admin := newServer(httpapi.NewAdminHandler(configs, ping, m, log), log)
+	public := newServer(httpapi.NewPublicHandler(checker, ping, m, log, httpapi.WithRecorder(recorder)), log)
+	admin := newServer(httpapi.NewAdminHandler(configs, ping, m, log,
+		httpapi.WithStats(stats.NewReader(rdb, cfg.Redis.Timeout))), log)
 
 	// Bind both ports before serving, so a port conflict fails startup at once.
 	publicLn, err := net.Listen("tcp", cfg.PublicAddr)
@@ -76,6 +90,15 @@ func run() error {
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return serve(public, publicLn) })
 	g.Go(func() error { return serve(admin, adminLn) })
+	// Dashboard stats flush once a second; the final flush on shutdown runs after
+	// the servers have drained, so the last requests are counted too.
+	statsDone := make(chan struct{})
+	statsCtx, stopStats := context.WithCancel(context.Background())
+	go func() {
+		defer close(statsDone)
+		recorder.Run(statsCtx, time.Second)
+	}()
+	defer func() { stopStats(); <-statsDone }()
 	g.Go(func() error {
 		<-gctx.Done()
 		log.Info("shutting down", "timeout", cfg.ShutdownTimeout.String())
@@ -102,6 +125,18 @@ func run() error {
 	}
 	log.Info("ratelimiter stopped")
 	return nil
+}
+
+// defaultInstanceID is the hostname plus a random suffix, so two instances on one
+// host (or two containers with the same hostname) still get distinct heartbeats.
+func defaultInstanceID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "ratelimiter"
+	}
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return host + "-" + hex.EncodeToString(b[:])
 }
 
 func newServer(h http.Handler, log *slog.Logger) *http.Server {

@@ -17,6 +17,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,7 +34,8 @@ var scenarios = map[string]scenario{
 }
 
 func main() {
-	target := flag.String("target", "http://localhost:8080", "public API base URL")
+	target := flag.String("target", "http://localhost:8080",
+		"public API base URL; a comma-separated list sends requests round-robin to several instances")
 	admin := flag.String("admin", "http://127.0.0.1:8081", "admin API base URL")
 	rps := flag.Int("rps", 600, "requests per second to send (open loop)")
 	duration := flag.Duration("duration", 60*time.Second, "how long to send for")
@@ -55,6 +57,12 @@ func main() {
 		os.Exit(2)
 	}
 
+	targets := splitTargets(*target)
+	if len(targets) == 0 {
+		fmt.Fprintln(os.Stderr, "-target must name at least one URL")
+		os.Exit(2)
+	}
+
 	client := &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
@@ -67,7 +75,7 @@ func main() {
 	allPass := true
 	for _, name := range names {
 		sc := scenarios[name]
-		ok, err := runScenario(client, *target, *admin, sc, *rps, *duration)
+		ok, err := runScenario(client, targets, *admin, sc, *rps, *duration)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "scenario %s: %v\n", name, err)
 			os.Exit(1)
@@ -83,7 +91,18 @@ func main() {
 	os.Exit(1)
 }
 
-func runScenario(client *http.Client, target, admin string, sc scenario, rps int, duration time.Duration) (bool, error) {
+// splitTargets turns "a, b,,c/" into ["a" "b" "c"]: trimmed, no empties, no trailing slash.
+func splitTargets(s string) []string {
+	var out []string
+	for _, t := range strings.Split(s, ",") {
+		if t = strings.TrimRight(strings.TrimSpace(t), "/"); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func runScenario(client *http.Client, targets []string, admin string, sc scenario, rps int, duration time.Duration) (bool, error) {
 	// A fresh key per run: full bucket / empty log and no leftovers from earlier runs.
 	key := fmt.Sprintf("loadtest-%s-%d", sc.name, time.Now().UnixNano())
 	cfgURL := admin + "/admin/v1/clients/" + url.PathEscape(key)
@@ -97,9 +116,13 @@ func runScenario(client *http.Client, target, admin string, sc scenario, rps int
 		}
 	}()
 
-	fmt.Printf("\n== scenario %s: key=%s rate=%g burst=%d mode=%s, %d rps for %s\n",
-		sc.name, key, sc.rate, sc.burst, sc.mode, rps, duration)
-	samples := sendLoad(client, target+"/v1/check", key, rps, duration)
+	fmt.Printf("\n== scenario %s: key=%s rate=%g burst=%d mode=%s, %d rps for %s across %d instance(s)\n",
+		sc.name, key, sc.rate, sc.burst, sc.mode, rps, duration, len(targets))
+	checkURLs := make([]string, len(targets))
+	for i, t := range targets {
+		checkURLs[i] = t + "/v1/check"
+	}
+	samples := sendLoad(client, checkURLs, key, rps, duration)
 
 	printSummary(samples)
 	pass := true
@@ -116,7 +139,7 @@ func runScenario(client *http.Client, target, admin string, sc scenario, rps int
 // sendLoad is an open-loop sender: request i goes out at start + i/rps whether
 // or not earlier ones have returned. A closed loop (wait, then send) would let a
 // slow server quietly lower the load and hide its latency ("coordinated omission").
-func sendLoad(client *http.Client, checkURL, key string, rps int, duration time.Duration) []sample {
+func sendLoad(client *http.Client, checkURLs []string, key string, rps int, duration time.Duration) []sample {
 	// +1 so the last request goes out exactly at start + duration; otherwise the
 	// measured span would fall just short of the 60 s NFR-1 asks for.
 	n := int(duration.Seconds()*float64(rps)) + 1
@@ -139,7 +162,8 @@ func sendLoad(client *http.Client, checkURL, key string, rps int, duration time.
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			samples[i] = send(client, checkURL, body)
+			// Round-robin over instances: with several, every instance sees the same key.
+			samples[i] = send(client, checkURLs[i%len(checkURLs)], body)
 		}()
 	}
 	wg.Wait()

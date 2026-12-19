@@ -13,7 +13,7 @@ import (
 var allVars = []string{
 	"RL_PUBLIC_ADDR", "RL_ADMIN_ADDR", "RL_REDIS_ADDR", "RL_REDIS_PASSWORD", "RL_REDIS_DB",
 	"RL_REDIS_TIMEOUT", "RL_DEFAULT_RATE", "RL_DEFAULT_BURST", "RL_DEFAULT_MODE",
-	"RL_SHUTDOWN_TIMEOUT", "RL_LOG_LEVEL",
+	"RL_SHUTDOWN_TIMEOUT", "RL_LOG_LEVEL", "RL_INSTANCE_ID", "RL_ADMIN_ALLOW_NON_LOOPBACK",
 }
 
 // clearEnv unsets every RL_* variable for the duration of the test, so the
@@ -109,5 +109,35 @@ func TestLoadErrors(t *testing.T) {
 				t.Errorf("error %q does not mention %q", err, tt.wantInErr)
 			}
 		})
+	}
+}
+
+// The admin API has no auth, so a non-loopback address is refused unless the
+// operator explicitly opts out (used for containers behind a loopback-only port mapping).
+func TestAdminNonLoopbackNeedsOptIn(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("RL_ADMIN_ADDR", "0.0.0.0:8081")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "RL_ADMIN_ALLOW_NON_LOOPBACK") {
+		t.Fatalf("Load() error = %v, want a refusal that names RL_ADMIN_ALLOW_NON_LOOPBACK", err)
+	}
+
+	t.Setenv("RL_ADMIN_ALLOW_NON_LOOPBACK", "true")
+	t.Setenv("RL_INSTANCE_ID", "node-1")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("with the opt-in, Load() = %v", err)
+	}
+	if !cfg.AdminAllowNonLoopback || cfg.AdminAddr != "0.0.0.0:8081" || cfg.InstanceID != "node-1" {
+		t.Errorf("cfg = %+v", cfg)
+	}
+}
+
+func TestAdminAllowNonLoopbackMustBeABool(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("RL_ADMIN_ALLOW_NON_LOOPBACK", "yes please")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "RL_ADMIN_ALLOW_NON_LOOPBACK") {
+		t.Fatalf("Load() error = %v, want a message naming the variable", err)
 	}
 }

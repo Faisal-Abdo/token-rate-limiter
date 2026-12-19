@@ -8,6 +8,7 @@ import (
 
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/metrics"
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/ratelimit"
+	"github.com/Faisal-Abdo/token-rate-limiter/internal/stats"
 )
 
 type checkRequest struct {
@@ -25,12 +26,24 @@ type checkResponse struct {
 type publicAPI struct {
 	checker *ratelimit.Checker
 	m       *metrics.Metrics
+	rec     *stats.Recorder // nil = dashboard stats off
+}
+
+// PublicOption customises NewPublicHandler.
+type PublicOption func(*publicAPI)
+
+// WithRecorder counts every ALLOW/DENY decision for the dashboard.
+func WithRecorder(r *stats.Recorder) PublicOption {
+	return func(api *publicAPI) { api.rec = r }
 }
 
 // NewPublicHandler serves POST /v1/check and GET /healthz. Every other path,
 // including /admin/..., gets the ServeMux default 404 (AC-3.4).
-func NewPublicHandler(c *ratelimit.Checker, ping PingFunc, m *metrics.Metrics, log *slog.Logger) http.Handler {
+func NewPublicHandler(c *ratelimit.Checker, ping PingFunc, m *metrics.Metrics, log *slog.Logger, opts ...PublicOption) http.Handler {
 	api := &publicAPI{checker: c, m: m}
+	for _, o := range opts {
+		o(api)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/check", api.check)
 	mux.HandleFunc("GET /healthz", healthz(ping, m))
@@ -69,6 +82,7 @@ func (api *publicAPI) check(w http.ResponseWriter, r *http.Request) {
 		status, decision, label = http.StatusTooManyRequests, "DENY", "deny"
 	}
 	api.m.Checks.WithLabelValues(label).Inc()
+	api.rec.Record(req.Key, res.Allowed) // in-memory only; see package stats
 	writeJSON(w, status, checkResponse{
 		Decision:     decision,
 		Key:          req.Key,

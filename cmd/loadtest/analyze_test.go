@@ -203,3 +203,28 @@ func TestScenarioWindow(t *testing.T) {
 		t.Errorf("window(rate 3, burst 7) = %s", got)
 	}
 }
+
+func TestSplitTargets(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"http://a:8080", []string{"http://a:8080"}},
+		{"http://a:8080/", []string{"http://a:8080"}},
+		{" http://a:8080 , http://b:8080/,, ", []string{"http://a:8080", "http://b:8080"}},
+		{"", nil},
+		{" , ", nil},
+	}
+	for _, c := range cases {
+		got := splitTargets(c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("splitTargets(%q) = %q, want %q", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("splitTargets(%q) = %q, want %q", c.in, got, c.want)
+			}
+		}
+	}
+}

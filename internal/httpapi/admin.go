@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/metrics"
 	"github.com/Faisal-Abdo/token-rate-limiter/internal/ratelimit"
+	"github.com/Faisal-Abdo/token-rate-limiter/internal/stats"
 )
 
 // putRequest keeps each field raw so we can tell "missing" and "wrong type"
@@ -28,12 +30,30 @@ type clientConfig struct {
 type adminAPI struct {
 	store ratelimit.ConfigStore
 	m     *metrics.Metrics
+	stats StatsSource // nil = no dashboard
 }
 
-// NewAdminHandler serves the client CRUD API, /metrics and /healthz.
-// main binds it to a loopback address only (D1).
-func NewAdminHandler(s ratelimit.ConfigStore, ping PingFunc, m *metrics.Metrics, log *slog.Logger) http.Handler {
+// StatsSource supplies the dashboard data (*stats.Reader in production).
+type StatsSource interface {
+	Snapshot(ctx context.Context, windowSeconds int) (stats.Snapshot, error)
+}
+
+// AdminOption customises NewAdminHandler.
+type AdminOption func(*adminAPI)
+
+// WithStats adds GET /admin/v1/stats and the GET /dashboard page.
+func WithStats(src StatsSource) AdminOption {
+	return func(api *adminAPI) { api.stats = src }
+}
+
+// NewAdminHandler serves the client CRUD API, /metrics and /healthz, and with
+// WithStats also the live dashboard. main binds it to a loopback address only (D1)
+// unless the operator opts out (see config.AdminAllowNonLoopback).
+func NewAdminHandler(s ratelimit.ConfigStore, ping PingFunc, m *metrics.Metrics, log *slog.Logger, opts ...AdminOption) http.Handler {
 	api := &adminAPI{store: s, m: m}
+	for _, o := range opts {
+		o(api)
+	}
 	mux := http.NewServeMux()
 	// {key} matches one escaped path segment; PathValue returns it unescaped,
 	// so a key "a/b" is sent as /admin/v1/clients/a%2Fb.
@@ -43,6 +63,10 @@ func NewAdminHandler(s ratelimit.ConfigStore, ping PingFunc, m *metrics.Metrics,
 	mux.HandleFunc("GET /admin/v1/clients", api.list)
 	mux.Handle("GET /metrics", m.Handler())
 	mux.HandleFunc("GET /healthz", healthz(ping, m))
+	if api.stats != nil {
+		mux.HandleFunc("GET /admin/v1/stats", api.getStats)
+		mux.HandleFunc("GET /dashboard", serveDashboard)
+	}
 	return withMiddleware("admin", log, m, mux)
 }
 

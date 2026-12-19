@@ -1,5 +1,12 @@
 # Redis for the rate limiter (design §7.6). AOF with fsync every second, so
 # limiter state and client configs survive a Redis restart (losing at most ~1 s).
+#
+#   docker compose up -d redis                                   # just Redis (default)
+#   docker compose --profile app up -d --build --scale limiter=3  # 3 instances behind a load balancer
+#
+# With the "app" profile: public API on http://127.0.0.1:8080, admin API and the
+# dashboard on http://127.0.0.1:8081/dashboard (both published to the host's
+# loopback only).
 services:
   redis:
     image: redis:7.4-alpine
@@ -8,6 +15,32 @@ services:
       - "127.0.0.1:6379:6379" # localhost only, not exposed to the LAN
     volumes:
       - redis-data:/data
+
+  limiter:
+    profiles: ["app"]
+    build: .
+    environment:
+      RL_REDIS_ADDR: redis:6379
+      RL_LOG_LEVEL: warn
+      # Inside a container the admin API must listen on the container's own address
+      # so the load balancer can reach it. That is safe here because nothing publishes
+      # this port directly: only the lb below does, and only on the host's loopback.
+      RL_ADMIN_ADDR: 0.0.0.0:8081
+      RL_ADMIN_ALLOW_NON_LOOPBACK: "true"
+    depends_on:
+      - redis
+    # No "ports:" and no container_name, so --scale limiter=N works.
+
+  lb:
+    profiles: ["app"]
+    image: nginx:1.27-alpine
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    depends_on:
+      - limiter
 
 volumes:
   redis-data:
