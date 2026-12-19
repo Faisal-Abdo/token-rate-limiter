@@ -53,6 +53,7 @@
   .empty { color: var(--muted); text-align: center; padding: 28px 0; }
   .wrap { overflow-x: auto; }
   footer { color: var(--muted); font-size: 12px; margin-top: 14px; }
+  footer .copyright { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); text-align: center; }
 </style>
 </head>
 <body>
@@ -96,7 +97,10 @@
     </div>
     <div class="empty" id="empty">No traffic in this window yet. Send a request to <code>POST /v1/check</code>.</div>
   </section>
-  <footer>Cluster-wide: every instance reports to Redis once a second, so figures lag by about 1–2 s. Stats are informational; they never affect a decision.</footer>
+  <footer>
+    <div>Cluster-wide: every instance reports to Redis once a second, so figures lag by about 1–2 s. Stats are informational; they never affect a decision.</div>
+    <div class="copyright">&copy; 2026 Faisal Al Busaidi Product Line. All rights reserved.</div>
+  </footer>
 </main>
 
 <script>
